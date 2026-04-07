@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="kk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Slender: Glowing Pages & Map Scale</title>
+<style>
+* { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; outline: none; box-sizing: border-box; }
+body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Courier New', monospace; color: white; touch-action: none; }
+canvas { position: absolute; top: 0; left: 0; z-index: 5; pointer-events: none; }
+.ui-screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; background: #000; text-align: center; }
+.btn { padding: 15px 45px; background: #900; color: #fff; border: 2px solid #fff; font-size: 20px; cursor: pointer; margin-top: 20px; font-weight: bold; }
+#game-hud { position: fixed; inset: 0; pointer-events: none; z-index: 500; display: none; }
+#page-info { position: absolute; top: 40px; width: 100%; text-align: center; font-size: 26px; color: #f00; font-weight: bold; }
+#radar-box { position: absolute; top: 20px; right: 20px; width: 140px; height: 140px; border: 2px solid #0f0; border-radius: 50%; background: rgba(0,20,0,0.8); overflow: hidden; }
+#radar-canvas { width: 100%; height: 100%; }
+#move-zone { position: absolute; bottom: 0; left: 0; width: 50%; height: 60%; pointer-events: auto; z-index: 600; }
+#look-zone { position: absolute; top: 0; right: 0; width: 100%; height: 100%; pointer-events: auto; z-index: 400; }
+#joy-bg { position: absolute; bottom: 60px; left: 60px; width: 90px; height: 90px; border: 2px solid rgba(255,255,255,0.3); border-radius: 50%; }
+#joy-thumb { position: absolute; width: 36px; height: 36px; background: #fff; border-radius: 50%; top: 27px; left: 27px; }
+#scare-overlay { position: fixed; inset: 0; background: #000; display: none; align-items: center; justify-content: center; z-index: 2000; pointer-events: none; }
+.slender-face { width: 220px; height: 320px; background: #eee; border-radius: 50% 50% 45% 45%; box-shadow: 0 0 80px #fff; animation: jitter 0.05s infinite; }
+@keyframes jitter { 0% { transform: translate(4px,4px);} 50% { transform: translate(-4px,-4px);} }
+#static { position: fixed; inset: 0; opacity: 0; pointer-events: none; z-index: 900; background: url('https://upload.wikimedia.org/wikipedia/commons/5/5a/Static_noise.gif'); }
+.langs { margin-bottom: 25px; }
+.l-btn { padding: 10px 18px; background: #111; border: 1px solid #444; color: #fff; margin: 0 5px; cursor: pointer; }
+.l-btn.active { border-color: #f00; color: #f00; background: #200; }
+#result-box { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); background: #000; border: 4px solid #f00; padding: 30px; z-index: 5000; display: none; flex-direction: column; align-items: center; text-align: center; min-width: 280px; }
+</style>
+</head>
+<body>
+
+<div id="static"></div>
+<div id="scare-overlay"><div class="slender-face"></div></div>
+
+<div id="menu" class="ui-screen">
+<h1 style="color:#f00; font-size:60px; margin-bottom:10px; letter-spacing:8px;">SLENDER</h1>
+<div class="langs">
+<button class="l-btn active" onclick="setLang('kk', this)">ҚАЗ</button>
+<button class="l-btn" onclick="setLang('ru', this)">РУС</button>
+<button class="l-btn" onclick="setLang('en', this)">ENG</button>
+</div>
+<p id="m-desc" style="color:#666; font-size:18px;">8 парақты жинап, сары үйге кір!</p>
+<button id="start-btn" class="btn" onclick="startGame()">БАСТАУ</button>
+<div id="result-box">
+<h2 id="res-text"></h2>
+<button class="btn" style="font-size:16px; padding:10px 30px;" onclick="closeResult()">OK</button>
+</div>
+</div>
+
+<div id="game-hud">
+<div id="page-info">БЕТТЕР: 0 / 8</div>
+<div id="radar-box"><canvas id="radar-canvas" width="150" height="150"></canvas></div>
+<div id="move-zone"><div id="joy-bg"><div id="joy-thumb"></div></div></div>
+<div id="look-zone"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// --- Game code (тұтастай сенің код) ---
+// Тілдер
+const texts={kk:{desc:"8 парақты жинап, сары үйге кір!",start:"БАСТАУ",p:"БЕТТЕР",d:"СІЗ ҰТЫЛДЫҢЫЗ",w:"СІЗ ҰТТЫҢЫЗ"},ru:{desc:"Собери 8 страниц и войди в желтый дом!",start:"ИГРАТЬ",p:"СТРАНИЦЫ",d:"ВЫ ПРОИГРАЛИ",w:"ВЫ ВЫИГРАЛИ"},en:{desc:"Collect 8 pages and enter the yellow house!",start:"START",p:"PAGES",d:"YOU LOST",w:"YOU WON"}};
+let currentLang='kk',foundPages=0,isGameActive=false,isDead=false,trapCooldown=false,WORLD_LIMIT=2950;
+function setLang(l,b){currentLang=l;document.querySelectorAll('.l-btn').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.getElementById('m-desc').innerText=texts[l].desc;document.getElementById('start-btn').innerText=texts[l].start;updateHUD();}
+
+// --- Three.js сценасы ---
+let scene,camera,renderer,slender,flashlight,lightTarget;
+let moveVec={x:0,z:0},camRot={y:0,p:0};
+let joyId=-1,lookId=-1,lastT={x:0,y:0};
+let pagesObjects=[],zones=[];
+function init(){
+scene=new THREE.Scene();scene.fog=new THREE.Fog(0x000000,10,800);
+camera=new THREE.PerspectiveCamera(75,window.innerWidth/window.innerHeight,0.1,4000);camera.rotation.order='YXZ';
+renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(window.innerWidth,window.innerHeight);document.body.appendChild(renderer.domElement);
+flashlight=new THREE.SpotLight(0xffffff,8,1000,0.4,0.3,1);scene.add(flashlight);lightTarget=new THREE.Object3D();scene.add(lightTarget);flashlight.target=lightTarget;scene.add(new THREE.AmbientLight(0x0a0a0a));
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(6000,6000),new THREE.MeshStandardMaterial({color:0x010501}));floor.rotation.x=-Math.PI/2;scene.add(floor);
+
+function createStructure(x,z,color,type,hasPage,hasTrap){
+const grp=new THREE.Group();grp.position.set(x,0,z);
+const mat=new THREE.MeshStandardMaterial({color:color,side:2});
+const sz=60,h=40;
+const wallsData=[{p:[0,h/2,-sz/2],s:[sz,h,1]},{p:[-sz/2,h/2,0],s:[1,h,sz]},{p:[sz/2,h/2,0],s:[1,h,sz]},{p:[-sz/3,h/2,sz/2],s:[sz/3,h,1]},{p:[sz/3,h/2,sz/2],s:[sz/3,h,1]}];
+wallsData.forEach(w=>{const b=new THREE.Mesh(new THREE.BoxGeometry(...w.s),mat);b.position.set(...w.p);grp.add(b);});
+const roof=new THREE.Mesh(new THREE.BoxGeometry(sz+2,1,sz+2),mat);roof.position.set(0,h,0);grp.add(roof);
+scene.add(grp);zones.push({pos:new THREE.Vector3(x,0,z),type,trap:hasTrap,size:sz/2});
+if(hasPage){addGlowingPage(x,8,z-10);}
+}
+function addGlowingPage(x,y,z){const pgGrp=new THREE.Group();const pg=new THREE.Mesh(new THREE.PlaneGeometry(4,5),new THREE.MeshBasicMaterial({color:0xffffff,side:2}));const glow=new THREE.PointLight(0xffffff,1.5,15);pgGrp.add(pg,glow);pgGrp.position.set(x,y,z);scene.add(pgGrp);pagesObjects.push(pgGrp);}
+createStructure(-600,-500,0x111144,'blue',false,true); 
+createStructure(500,400,0x111144,'blue',true,false); 
+createStructure(0,-900,0x887700,'yellow',false,false); 
+for(let i=0;i<350;i++){let a=Math.random()*Math.PI*2,d=250+Math.random()*2200;let tx=Math.cos(a)*d,tz=Math.sin(a)*d;if(Math.hypot(tx,tz)<130)continue;const trunk=new THREE.Mesh(new THREE.CylinderGeometry(1.5,1.5,75),new THREE.MeshStandardMaterial({color:0x1a0d00}));trunk.position.set(tx,37.5,tz);scene.add(trunk);const foliage=new THREE.Mesh(new THREE.SphereGeometry(15,12,12),new THREE.MeshStandardMaterial({color:0x021202}));foliage.position.set(tx,80,tz);scene.add(foliage);if(pagesObjects.length<8&&Math.random()>0.96){addGlowingPage(tx+5,8,tz+5);}}
+slender=new THREE.Group();const body=new THREE.Mesh(new THREE.BoxGeometry(2,30,1),new THREE.MeshBasicMaterial({color:0x000}));const head=new THREE.Mesh(new THREE.SphereGeometry(2.8),new THREE.MeshBasicMaterial({color:0xffffff}));head.position.y=17;slender.add(body,head);scene.add(slender);slender.visible=false;
+setupCtrls();updateLoop();
+}
+function setupCtrls(){const mz=document.getElementById('move-zone');const lz=document.getElementById('look-zone');
+mz.addEventListener('touchstart',e=>{joyId=e.touches[0].identifier;jMove(e.touches[0]);});
+mz.addEventListener('touchmove',e=>{e.preventDefault();for(let t of e.touches)if(t.identifier===joyId)jMove(t);},{passive:false});
+mz.addEventListener('touchend',()=>{joyId=-1;moveVec={x:0,z:0};document.getElementById('joy-thumb').style.transform='translate(0,0)';});
+function jMove(t){const r=document.getElementById('joy-bg').getBoundingClientRect();const cx=r.left+45,cy=r.top+45;let dx=t.clientX-cx,dy=t.clientY-cy;const d=Math.hypot(dx,dy);if(d>40){dx*=40/d;dy*=40/d;}document.getElementById('joy-thumb').style.transform=`translate(${dx}px,${dy}px)`;moveVec={x:dx/40,z:dy/40};}
+lz.addEventListener('touchstart',e=>{for(let t of e.touches)if(t.identifier!==joyId){lookId=t.identifier;lastT={x:t.clientX,y:t.clientY};}});
+lz.addEventListener('touchmove',e=>{for(let t of e.touches)if(t.identifier===lookId){camRot.y-=(t.clientX-lastT.x)*0.008;camRot.p-=(t.clientY-lastT.y)*0.008;camRot.p=Math.max(-1.4,Math.min(1.4,camRot.p));lastT={x:t.clientX,y:t.clientY};}});}
+function startGame(){camera.position.set(0,8,0);camRot={y:0,p:0};foundPages=0;isGameActive=true;isDead=false;trapCooldown=false;document.getElementById('menu').style.display='none';document.getElementById('game-hud').style.display='block';pagesObjects.forEach(p=>p.visible=true);updateHUD();spawnSlender();}
+function spawnSlender(){const a=Math.random()*Math.PI*2;slender.position.set(camera.position.x+Math.cos(a)*900,0,camera.position.z+Math.sin(a)*900);slender.visible=true;}
+function updateHUD(){const info=document.getElementById('page-info');if(info)info.innerText=`${texts[currentLang].p}: ${foundPages} / 8`;}
+function checkCollision(px,pz){if(Math.abs(px)>WORLD_LIMIT||Math.abs(pz)>WORLD_LIMIT)return true;const margin=5;for(let z of zones){const dx=px-z.pos.x,dz=pz-z.pos.z;const half=z.size;if(Math.abs(dx)<half+margin&&Math.abs(dz)<half+margin){const isAtFront=dz>half-2;const isInDoorWidth=Math.abs(dx)<10;if(isAtFront&&isInDoorWidth)return false;if(Math.abs(dx)>half-2||Math.abs(dz)>half-2)return true;}}return false;}
+function triggerTrap(){if(trapCooldown)return;trapCooldown=true;document.getElementById('scare-overlay').style.display='flex';setTimeout(()=>{document.getElementById('scare-overlay').style.display='none';},1000);setTimeout(()=>{trapCooldown=false;},10000);}
+function triggerGameOver(win){if(isDead)return;isDead=true;isGameActive=false;if(!win){document.getElementById('scare-overlay').style.display='flex';setTimeout(()=>{document.getElementById('scare-overlay').style.display='none';showResult(false);},1200);}else{showResult(true);}}
+function showResult(win){document.getElementById('game-hud').style.display='none';document.getElementById('menu').style.display='flex';const box=document.getElementById('result-box');const txt=document.getElementById('res-text');txt.innerText=win?texts[currentLang].w:texts[currentLang].d;txt.style.color=win?'#0f0':'#f00';box.style.display='flex';}
+function closeResult(){document.getElementById('result-box').style.display='none';}
+function updateLoop(){requestAnimationFrame(updateLoop);if(!isGameActive){renderer.render(scene,camera);return;}
+if(Math.abs(moveVec.x)>0.05||Math.abs(moveVec.z)>0.05){const dir=new THREE.Vector3(moveVec.x,0,moveVec.z).applyEuler(new THREE.Euler(0,camRot.y,0));const speed=4.5;const nextX=camera.position.x+dir.x*speed;const nextZ=camera.position.z+dir.z*speed;if(!checkCollision(nextX,nextZ)){camera.position.x=nextX;camera.position.z=nextZ;}else if(!checkCollision(nextX,camera.position.z)){camera.position.x=nextX;}else if(!checkCollision(camera.position.x,nextZ)){camera.position.z=nextZ;}}
+camera.rotation.set(camRot.p,camRot.y,0);flashlight.position.copy(camera.position);lightTarget.position.copy(camera.position.clone().add(new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion)));
+let isInside=false;zones.forEach(z=>{const dx=Math.abs(camera.position.x-z.pos.x);const dz=Math.abs(camera.position.z-z.pos.z);if(dx<z.size-5&&dz<z.size-5){isInside=true;if(z.trap)triggerTrap();if(z.type==='yellow'&&foundPages>=8)triggerGameOver(true);}});
+if(isInside){slender.visible=false;document.getElementById('static').style.opacity=0;}else{slender.visible=true;slender.lookAt(camera.position.x,0,camera.position.z);const d=slender.position.distanceTo(camera.position);if(d<350){document.getElementById('static').style.opacity=(350-d)/300;if(d<30)triggerGameOver(false);}else document.getElementById('static').style.opacity=0;if(d>1200)spawnSlender();slender.position.addScaledVector(new THREE.Vector3().subVectors(camera.position,slender.position).normalize(),1.6+foundPages*0.4);}
+pagesObjects.forEach(p=>{if(p.visible&&camera.position.distanceTo(p.position)<22){p.visible=false;foundPages++;updateHUD();}});
+const c=document.getElementById('radar-canvas').getContext('2d');c.clearRect(0,0,150,150);c.strokeStyle='#0f0';c.lineWidth=2;c.beginPath();c.arc(75,
